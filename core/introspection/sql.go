@@ -20,6 +20,9 @@ var postgresConstraintColumnsStmt string
 //go:embed sql/postgres_view_pks.sql
 var postgresViewPKsStmt string
 
+//go:embed sql/postgres_enums.sql
+var postgresEnumsStmt string
+
 //go:embed sql/sqlite_functions.sql
 var sqliteFunctionsStmt string
 
@@ -30,13 +33,13 @@ var sqliteInfo string
 var sqliteColumnsStmt string
 
 var (
-	PostgresColumnsBasicStmt       = postgresColumnsBasicStmt
-	PostgresConstraintsCountStmt   = postgresConstraintsCountStmt
+	PostgresColumnsBasicStmt      = postgresColumnsBasicStmt
+	PostgresConstraintsCountStmt  = postgresConstraintsCountStmt
 	PostgresConstraintColumnsStmt = postgresConstraintColumnsStmt
-	PostgresFunctionsStmt          = postgresFunctionsStmt
-	PostgresInfo                   = postgresInfo
-	PostgresViewPKsStmt            = postgresViewPKsStmt
-	SQLiteFunctionsStmt            = sqliteFunctionsStmt
-	SQLiteInfo                     = sqliteInfo
-	SQLiteColumnsStmt              = sqliteColumnsStmt
+	PostgresFunctionsStmt         = postgresFunctionsStmt
+	PostgresInfo                  = postgresInfo
+	PostgresViewPKsStmt           = postgresViewPKsStmt
+	SQLiteFunctionsStmt           = sqliteFunctionsStmt
+	SQLiteInfo                    = sqliteInfo
+	SQLiteColumnsStmt             = sqliteColumnsStmt
 )

@@ -81,6 +81,7 @@ type Schema struct {
 	Type                 string            `json:"type,omitempty"`
 	Format               string            `json:"format,omitempty"`
 	Nullable             bool              `json:"nullable,omitempty"`
+	Enum                 []string          `json:"enum,omitempty"`
 	Properties           map[string]Schema `json:"properties,omitempty"`
 	Items                *Schema           `json:"items,omitempty"`
 	Required             []string          `json:"required,omitempty"`

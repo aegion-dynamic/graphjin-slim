@@ -201,8 +201,13 @@ func generateComponents(components *Components, inputs core.OpenAPIInputs) {
 				if col.Blocked {
 					continue
 				}
-				tableSchema.Properties[col.Name] = columnToSchema(col)
+				// Every column is present in a row. A column that may be
+				// null says so, so a client sees T | null and not an
+				// optional field. Missing and SQL null are different.
+				tableSchema.Properties[col.Name] = columnToSchema(col, sdb)
+				tableSchema.Required = append(tableSchema.Required, col.Name)
 			}
+			sort.Strings(tableSchema.Required)
 			components.Schemas[name] = tableSchema
 			components.Schemas[name+"Array"] = Schema{
 				Type:  "array",
@@ -220,7 +225,10 @@ func generateComponents(components *Components, inputs core.OpenAPIInputs) {
 				if col.Blocked {
 					continue
 				}
-				inputSchema.Properties[col.Name] = columnToSchema(col)
+				// A mutation payload names only the columns it writes, so
+				// none of them is required. Nullability still says whether
+				// an explicit null is a value of that column.
+				inputSchema.Properties[col.Name] = columnToSchema(col, sdb)
 			}
 			components.Schemas[name+"Input"] = inputSchema
 		}
@@ -404,7 +412,21 @@ func graphQLTypeToSchema(graphQLType string, inputs core.OpenAPIInputs) Schema {
 	if table, ok := strings.CutSuffix(t, "Input"); ok {
 		return Schema{Ref: "#/components/schemas/" + componentName(table, inputs) + "Input"}
 	}
+	if labels := enumLabelsNamed(t, inputs); len(labels) > 0 {
+		return Schema{Type: "string", Enum: append([]string(nil), labels...)}
+	}
 	return Schema{Type: "string", Description: fmt.Sprintf("Custom type: %s", t)}
+}
+
+// enumLabelsNamed looks up an enum by the name a variable declares.
+func enumLabelsNamed(typeName string, inputs core.OpenAPIInputs) []string {
+	for _, dbName := range sortedDBNames(inputs.Databases) {
+		sdb := inputs.Databases[dbName]
+		if labels := sdb.EnumLabels(typeName); len(labels) > 0 {
+			return labels
+		}
+	}
+	return nil
 }
 
 // responseSchemaFromQCode builds the response schema from compiled IR.
@@ -457,7 +479,7 @@ func selectSchema(qc *qcode.QCode, sel *qcode.Select) Schema {
 		obj.Required = append(obj.Required, name)
 		switch f.Type {
 		case qcode.FieldTypeCol:
-			cs := columnToSchema(f.Col)
+			cs := columnToSchema(f.Col, qc.Schema)
 			cs.Nullable = !f.Col.NotNull && !f.Col.PrimaryKey
 			obj.Properties[name] = cs
 		case qcode.FieldTypeFunc:
@@ -615,13 +637,56 @@ func generatePathItem(qcc langadapter.Language, item allow.Item, cfg Config,
 }
 
 // columnToSchema converts a database column to an OpenAPI schema.
-func columnToSchema(col sdata.DBColumn) Schema {
-	baseType, format := "string", ""
-	description := col.Comment
+//
+// Nullable columns are marked nullable and, on a table component, listed
+// as required, so a generated client types them as T | null. An enum column
+// is its label union. A JSON column is the object the schema declares for
+// it, or a free-form object when the schema declares no shape.
+func columnToSchema(col sdata.DBColumn, sdb *sdata.DBSchema) Schema {
+	return columnToSchemaRec(col, sdb, map[string]struct{}{})
+}
 
+func columnToSchemaRec(col sdata.DBColumn, sdb *sdata.DBSchema, stack map[string]struct{}) Schema {
+	description := col.Comment
 	if col.PrimaryKey {
 		description = "Primary key"
 	}
+
+	var out Schema
+	if labels := columnEnumLabels(col, sdb); len(labels) > 0 {
+		out = Schema{
+			Type:        "string",
+			Enum:        append([]string(nil), labels...),
+			Description: description,
+		}
+	} else if gqlType, _ := schema.ColumnScalarType(col.Type); gqlType == "JSON" {
+		out = jsonColumnSchema(col, sdb, stack, description)
+	} else {
+		out = scalarColumnSchema(col, description)
+	}
+
+	if col.Array {
+		item := out
+		item.Nullable = false
+		item.Description = ""
+		out = Schema{Type: "array", Items: &item, Description: description}
+	}
+	out.Nullable = !col.NotNull && !col.PrimaryKey
+	return out
+}
+
+func columnEnumLabels(col sdata.DBColumn, sdb *sdata.DBSchema) []string {
+	if len(col.Enum) > 0 {
+		return col.Enum
+	}
+	if sdb == nil {
+		return nil
+	}
+	return sdb.EnumLabels(col.Type)
+}
+
+func scalarColumnSchema(col sdata.DBColumn, description string) Schema {
+	baseType, format := "string", ""
 	gqlType, _ := schema.ColumnScalarType(col.Type)
 	sqlType := strings.ToLower(col.Type)
 
@@ -647,22 +712,86 @@ func columnToSchema(col sdata.DBColumn) Schema {
 		baseType, format = "number", "float"
 	case "Boolean":
 		baseType = "boolean"
-	case "JSON":
-		// A json column holds any JSON value, a list as much as an
-		// object.
-		return Schema{Description: description}
 	default:
 		if description == "" {
 			description = fmt.Sprintf("Unknown SQL type: %s", col.Type)
 		}
 	}
+	return Schema{Type: baseType, Format: format, Description: description}
+}
 
-	out := Schema{Type: baseType, Format: format, Description: description}
-	if col.Array {
-		inner := Schema{Type: baseType, Format: format}
-		return Schema{Type: "array", Items: &inner, Description: description}
+// jsonColumnSchema types a json or jsonb column. A shape declared for the
+// column — a json table, or a table the column points at — becomes an
+// object with those fields. Otherwise the column is a free-form object.
+func jsonColumnSchema(col sdata.DBColumn, sdb *sdata.DBSchema, stack map[string]struct{}, description string) Schema {
+	if shape, ok := declaredJSONShape(col, sdb); ok {
+		obj := objectFromTable(shape, sdb, stack)
+		obj.Description = description
+		return obj
 	}
-	return out
+	return Schema{
+		Type:                 "object",
+		AdditionalProperties: true,
+		Description:          description,
+	}
+}
+
+// declaredJSONShape returns the table whose columns are the JSON value.
+// A json table is one whose primary column is this column. A column that
+// points at another table uses that table.
+func declaredJSONShape(col sdata.DBColumn, sdb *sdata.DBSchema) (sdata.DBTable, bool) {
+	if sdb == nil {
+		return sdata.DBTable{}, false
+	}
+	for _, t := range sdb.GetTables() {
+		if t.Type != "json" && t.Type != "jsonb" {
+			continue
+		}
+		pc := t.PrimaryCol
+		if pc.Name == col.Name && pc.Table == col.Table &&
+			(pc.Schema == "" || pc.Schema == col.Schema) {
+			return t, true
+		}
+	}
+	if col.FKeyTable == "" {
+		return sdata.DBTable{}, false
+	}
+	schemaName := col.FKeySchema
+	if schemaName == "" {
+		schemaName = col.Schema
+	}
+	t, err := sdb.Find(schemaName, col.FKeyTable)
+	if err != nil {
+		return sdata.DBTable{}, false
+	}
+	if t.Schema == col.Schema && t.Name == col.Table {
+		return sdata.DBTable{}, false
+	}
+	return t, true
+}
+
+// objectFromTable types a declared JSON document from the table's columns.
+func objectFromTable(t sdata.DBTable, sdb *sdata.DBSchema, stack map[string]struct{}) Schema {
+	key := t.Schema + ":" + t.Name
+	if _, seen := stack[key]; seen {
+		return Schema{Type: "object", AdditionalProperties: true}
+	}
+	stack[key] = struct{}{}
+	defer delete(stack, key)
+
+	obj := Schema{Type: "object", Properties: map[string]Schema{}}
+	for _, c := range t.Columns {
+		if c.Blocked {
+			continue
+		}
+		obj.Properties[c.Name] = columnToSchemaRec(c, sdb, stack)
+		obj.Required = append(obj.Required, c.Name)
+	}
+	sort.Strings(obj.Required)
+	if len(obj.Properties) == 0 {
+		obj.AdditionalProperties = true
+	}
+	return obj
 }
 
 // title capitalizes the first rune of s, replacing the old x/text dependency.

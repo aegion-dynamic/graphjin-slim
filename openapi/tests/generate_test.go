@@ -3,6 +3,7 @@ package tests
 import (
 	"encoding/json"
 	_ "github.com/aegion-dynamic/graphjin-slim/graphql/v3"
+	"slices"
 	"strings"
 	"testing"
 
@@ -291,5 +292,108 @@ func TestTypesAreTightEnoughForGeneratedClients(t *testing.T) {
 		Properties["data"].Properties["users"].Items.Properties["count_id"]
 	if agg.Type != "integer" {
 		t.Errorf("count_id type = %q, want integer", agg.Type)
+	}
+}
+
+// TestTableTypesKeepNullEnumsAndJSON pins the row types a generated client
+// builds from a table component.
+//
+// A nullable column is required and nullable, so the client types it as
+// T | null. An enum column is the union of its labels. A JSON column is
+// the object the schema declares for it, or a free-form object when the
+// schema declares no shape.
+func TestTableTypesKeepNullEnumsAndJSON(t *testing.T) {
+	cols := []sdata.DBColumn{
+		{Schema: "public", Table: "events", Name: "id", Type: "bigint", NotNull: true, PrimaryKey: true},
+		{Schema: "public", Table: "events", Name: "city", Type: "character varying", NotNull: false},
+		{Schema: "public", Table: "events", Name: "status", Type: "application.event_status", NotNull: true,
+			Enum: []string{"draft", "live", "cancelled"}},
+		{Schema: "public", Table: "events", Name: "payload", Type: "jsonb", NotNull: false},
+		{Schema: "public", Table: "events", Name: "meta", Type: "jsonb", NotNull: false},
+		{Schema: "public", Table: "event_payload", Name: "label", Type: "text", NotNull: true},
+		{Schema: "public", Table: "event_payload", Name: "score", Type: "integer", NotNull: false},
+	}
+	di := sdata.NewDBInfo("postgres", 150000, "public", "db", cols, nil, nil)
+	for i := range di.Tables {
+		if di.Tables[i].Name != "event_payload" {
+			continue
+		}
+		di.Tables[i].Type = "jsonb"
+		di.Tables[i].PrimaryCol = sdata.DBColumn{Schema: "public", Table: "events", Name: "payload"}
+		di.Tables[i].SecondaryCol = sdata.DBColumn{Schema: "public", Table: "events", Name: "id"}
+	}
+	schema, err := sdata.NewDBSchema(di, nil)
+	if err != nil {
+		t.Fatalf("NewDBSchema: %v", err)
+	}
+
+	inputs := core.OpenAPIInputs{
+		Databases: map[string]*sdata.DBSchema{core.DefaultDBName: schema},
+		Queries: []allow.Item{{
+			Name:  "getEvents",
+			Query: []byte(`query getEvents($status: event_status!) { events { id city status meta } }`),
+		}},
+	}
+	doc, err := openapi.Generate(inputs, openapi.Config{})
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+
+	events := doc.Components.Schemas["Events"]
+	if got := strings.Join(events.Required, ","); got != "city,id,meta,payload,status" {
+		t.Errorf("Events required = %q, want city,id,meta,payload,status", got)
+	}
+	if events.Properties["city"].Type != "string" || !events.Properties["city"].Nullable {
+		t.Errorf("city = %+v, want a nullable string", events.Properties["city"])
+	}
+	if events.Properties["id"].Nullable {
+		t.Errorf("id should not be nullable")
+	}
+	status := events.Properties["status"]
+	if status.Nullable || strings.Join(status.Enum, ",") != "draft,live,cancelled" {
+		t.Errorf("status = %+v, want the label union", status)
+	}
+
+	payload := events.Properties["payload"]
+	if payload.Type != "object" || !payload.Nullable {
+		t.Errorf("payload = %+v, want a nullable object", payload)
+	}
+	if _, ok := payload.Properties["label"]; !ok {
+		t.Errorf("payload is missing the declared label field: %+v", payload.Properties)
+	}
+	if payload.Properties["label"].Nullable || !payload.Properties["score"].Nullable {
+		t.Errorf("payload fields = %+v, want label required and score nullable", payload.Properties)
+	}
+
+	meta := events.Properties["meta"]
+	if meta.Type != "object" || meta.AdditionalProperties != true || !meta.Nullable {
+		t.Errorf("meta = %+v, want a nullable free-form object", meta)
+	}
+
+	body := doc.Paths["/getEvents"].Post.RequestBody.Content["application/json"].Schema
+	if got := strings.Join(body.Properties["status"].Enum, ","); got != "draft,live,cancelled" {
+		t.Errorf("status variable = %+v, want the label union", body.Properties["status"])
+	}
+
+	row := doc.Paths["/getEvents"].Get.Responses["200"].Content["application/json"].Schema.
+		Properties["data"].Properties["events"].Items
+	if row.Properties["city"].Nullable != true || row.Properties["status"].Enum[0] != "draft" {
+		t.Errorf("response row = %+v", row.Properties)
+	}
+	if row.Properties["meta"].Type != "object" {
+		t.Errorf("response meta = %+v, want an object", row.Properties["meta"])
+	}
+
+	// The shared fixture's nullable column is required and nullable too.
+	shared, err := openapi.Generate(testInputs(t), openapi.Config{})
+	if err != nil {
+		t.Fatalf("Generate shared: %v", err)
+	}
+	users := shared.Components.Schemas["Users"]
+	if !users.Properties["phone"].Nullable || users.Properties["id"].Nullable {
+		t.Errorf("Users nullability = id:%v phone:%v", users.Properties["id"].Nullable, users.Properties["phone"].Nullable)
+	}
+	if !slices.Contains(users.Required, "phone") || !slices.Contains(users.Required, "id") {
+		t.Errorf("Users required = %v, want id and phone", users.Required)
 	}
 }

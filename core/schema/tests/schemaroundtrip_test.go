@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aegion-dynamic/graphjin-slim/core/v3/sdata"
 	"github.com/aegion-dynamic/graphjin-slim/core/v3/schema"
+	"github.com/aegion-dynamic/graphjin-slim/core/v3/sdata"
 	"github.com/aegion-dynamic/graphjin-slim/graphql/v3"
 )
 
@@ -76,5 +76,36 @@ func TestWriteSchemaTypeRoundTrip(t *testing.T) {
 		if c.Array != strings.HasSuffix(typ, "[]") {
 			t.Errorf("column %s array = %v, want %v", name, c.Array, !c.Array)
 		}
+	}
+}
+
+func TestWriteSchemaEnumRoundTrip(t *testing.T) {
+	cols := []sdata.DBColumn{{
+		Schema:  "public",
+		Table:   "events",
+		Name:    "status",
+		Type:    "application.event_status",
+		NotNull: true,
+		Enum:    []string{"draft", "live"},
+	}}
+	di := sdata.NewDBInfo("postgres", 150000, "public", "db", cols, nil, nil)
+
+	var buf bytes.Buffer
+	if err := schema.WriteSchema(di, &buf); err != nil {
+		t.Fatalf("WriteSchema: %v", err)
+	}
+	if !strings.Contains(buf.String(), `@enum(values: ["draft", "live"])`) {
+		t.Fatalf("schema missing enum labels:\n%s", buf.String())
+	}
+
+	ds, err := graphql.ParseSchema(buf.Bytes())
+	if err != nil {
+		t.Fatalf("ParseSchema: %v", err)
+	}
+	if len(ds.Columns) != 1 || strings.Join(ds.Columns[0].Enum, ",") != "draft,live" {
+		t.Fatalf("reloaded enum = %+v", ds.Columns)
+	}
+	if ds.Columns[0].Type != "application.event_status" {
+		t.Errorf("type = %q", ds.Columns[0].Type)
 	}
 }

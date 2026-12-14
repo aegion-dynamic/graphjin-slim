@@ -67,6 +67,7 @@ type DBSchema struct {
 	relationshipGraph *util.Graph             // relationship graph
 	crossDBRels       []CrossDBRel            // cross-database FK relationships
 	compositeFKs      []CompositeFKInfo       // composite FK metadata (Postgres only)
+	enumLabels        map[string][]string     // enum type name → labels
 	reachability      [][]uint64              // reachable table bitsets by node
 	fkCycles          fkCycleInfo             // diagnostic logical FK cycle metadata
 	pathCache         map[pathCacheKey][]int32
@@ -169,6 +170,7 @@ func NewDBSchemaWithConfig(
 		allEdges:          make(map[int32]TEdge),
 		relationshipGraph: util.NewGraph(),
 		compositeFKs:      info.CompositeFKs,
+		enumLabels:        indexEnumLabels(info),
 		pathCache:         make(map[pathCacheKey][]int32),
 	}
 

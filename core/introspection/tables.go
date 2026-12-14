@@ -40,12 +40,12 @@ const (
 )
 
 var (
-	HasCompositeFKCandidates           = hasCompositeFKCandidates
-	SnowflakeSkipClusteringDiscovery   = snowflakeSkipClusteringDiscovery
-	DiscoverClusteringKeys             = discoverClusteringKeys
-	IsInList                           = isInList
-	InferDefaultSchema                 = inferDefaultSchema
-	InferViewPKsFromBaseTables         = inferViewPKsFromBaseTables
+	HasCompositeFKCandidates         = hasCompositeFKCandidates
+	SnowflakeSkipClusteringDiscovery = snowflakeSkipClusteringDiscovery
+	DiscoverClusteringKeys           = discoverClusteringKeys
+	IsInList                         = isInList
+	InferDefaultSchema               = inferDefaultSchema
+	InferViewPKsFromBaseTables       = inferViewPKsFromBaseTables
 )
 
 // GetDBInfo returns the database schema information.
@@ -184,6 +184,16 @@ func getDBInfoOnce(
 		dbSchema = inferDefaultSchema(cols)
 	}
 
+	// Enum labels are an enrichment. A catalog that cannot list them leaves
+	// the columns as plain strings; it does not fail discovery.
+	var enumLabels map[string][]string
+	if dbType == "postgres" || dbType == "" {
+		if labels, err := DiscoverEnums(ctx, db); err == nil {
+			enumLabels = labels
+			sdata.ApplyEnumLabels(cols, labels)
+		}
+	}
+
 	di := sdata.NewDBInfo(
 		dbType,
 		dbVersion,
@@ -194,6 +204,7 @@ func getDBInfoOnce(
 		blockList)
 	di.CompositeFKs = compositeFKs
 	di.UniqueKeys = uniqueKeys
+	di.Enums = enumLabels
 
 	return di, nil
 }

@@ -21,9 +21,13 @@ type DBInfo struct {
 	// UniqueKeys lists the unique keys of every table, so a table can be
 	// asked which tuples are unique.
 	UniqueKeys []UniqueKeyInfo `json:"-"`
-	colMap     map[string]int
-	tableMap   map[string]int
-	hash       int
+	// Enums maps a database type name to its labels, in declaration order.
+	// Keys are the names discovery and schema files use for the type:
+	// "application.event_status", "event_status".
+	Enums    map[string][]string
+	colMap   map[string]int
+	tableMap map[string]int
+	hash     int
 }
 
 // DBTable holds the database table information
@@ -325,6 +329,10 @@ type DBColumn struct {
 	OrigFKeyTable  string
 	OrigFKeySchema string
 	OrigFKeyCol    string
+
+	// Enum lists the labels of a database enum column, in declaration
+	// order. Empty for every other column type.
+	Enum []string
 }
 
 // UniqueKeyInfo describes one unique key of a table: the columns of a unique

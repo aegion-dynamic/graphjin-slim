@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"text/template"
@@ -62,6 +63,7 @@ const schemaTemplate = `# dbinfo:{{if .Type}}{{ .Type }}{{else}}postgres{{end}},
 {{- if .UniqueKey}} @unique{{end}}
 {{- if .FullText}} @search{{end}}
 {{- if .Blocked}} @blocked{{end}}
+{{- if .Enum}} @enum(values: [{{range $i, $v := .Enum}}{{if $i}}, {{end}}{{quote $v}}{{end}}]){{end}}
 {{- end}}
 
 {{- define "func_args"}}
@@ -104,6 +106,7 @@ func WriteSchema(s *sdata.DBInfo, out io.Writer) (err error) {
 		"basename":       baseName,
 		"dbtype":         parseDBType,
 		"dbtypeverbatim": dbtypeVerbatim,
+		"quote":          strconv.Quote,
 	}
 
 	tmpl, err := template.

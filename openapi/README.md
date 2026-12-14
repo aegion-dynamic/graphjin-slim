@@ -43,6 +43,13 @@ startup.
   updates/upserts PUT+POST; deletes DELETE+POST.
 - With multiple databases attached, non-default databases' tables are
   prefixed in component names to avoid collisions.
+- Table columns are required properties. A nullable SQL column is
+  `nullable`, so generated clients type it as `T | null`.
+- An enum column is a string union of its labels. Labels come from
+  database discovery and are kept in the schema file with `@enum`.
+- A JSON column is the object its schema declares (a json table, or the
+  table the column points at). With no declared shape it is a free-form
+  object. A JSON variable stays an unconstrained JSON value.
 
 ## API
 

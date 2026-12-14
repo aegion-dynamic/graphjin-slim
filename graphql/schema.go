@@ -130,6 +130,7 @@ func parseTFieldsColumns(tableSchema, tableName, tableDatabase string, fields []
 			IndexName:   dir.IndexName,
 			FKOnDelete:  dir.OnDelete,
 			FKOnUpdate:  dir.OnUpdate,
+			Enum:        append([]string(nil), dir.Enum...),
 		}
 		cols = append(cols, col)
 	}
@@ -234,6 +235,7 @@ type tfieldInfo struct {
 	IndexName     string
 	OnDelete      string
 	OnUpdate      string
+	Enum          []string
 }
 
 func parseTFieldDirectives(ft string, dir []graph.Directive) (tfi tfieldInfo, err error) {
@@ -343,6 +345,13 @@ func parseTFieldDirectives(ft string, dir []graph.Directive) (tfi tfieldInfo, er
 
 		case "output":
 			tfi.Output = true
+
+		case "enum":
+			arg, err = getArg(d.Args, "values", graph.NodeList, graph.NodeStr)
+			if err != nil {
+				break
+			}
+			tfi.Enum = extractStringList(arg)
 
 		default:
 			err = fmt.Errorf("unknown schema field directive: %s", d.Name)

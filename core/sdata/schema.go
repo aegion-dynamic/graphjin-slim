@@ -377,23 +377,13 @@ func sameColumns(a, b []string) bool {
 
 // addColumnRels adds column relationships to the schema
 func (s *DBSchema) addColumnRels(t DBTable) error {
-	// Build lookup for composite FK columns belonging to this table.
-	// Key: column name → constraint name
-	compositeCols := make(map[string]string)
-	// Key: constraint name → the foreign key's columns
-	compositeFK := make(map[string]CompositeFKInfo)
-	for _, cfk := range s.compositeFKs {
-		if cfk.Schema == t.Schema && cfk.Table == t.Name {
-			for _, col := range cfk.LocalCols {
-				compositeCols[col] = cfk.ConstraintName
-			}
-			compositeFK[cfk.ConstraintName] = cfk
-		}
+	// Composite keys are built from their own column lists. A column can
+	// belong to several of them (organization_id on every tenant key), and
+	// the column row only keeps one foreign table, so the key — not the
+	// column — decides which table each pair joins.
+	if err := s.addCompositeRels(t); err != nil {
+		return err
 	}
-
-	// Track which composite FK constraints have already had their primary edge added.
-	// Key: constraint name → list of edge IDs (forward, reverse, and reverse alias)
-	compositeEdges := make(map[string][]int32)
 
 	for _, c := range t.Columns {
 		if c.FKeyTable == "" {
@@ -424,6 +414,13 @@ func (s *DBSchema) addColumnRels(t DBTable) error {
 			continue
 		}
 
+		// This column's stored foreign key is one position of a composite
+		// key already added above. A second, single-column edge would make
+		// the relationship ambiguous.
+		if s.columnFKIsComposite(t, c) {
+			continue
+		}
+
 		v, ok := s.tindex[(c.FKeySchema + ":" + c.FKeyTable)]
 		if !ok {
 			return fmt.Errorf("foreign key table not found: %s.%s", c.FKeySchema, c.FKeyTable)
@@ -435,63 +432,179 @@ func (s *DBSchema) addColumnRels(t DBTable) error {
 			return fmt.Errorf("foreign key column not found: %s.%s", c.FKeyTable, c.FKeyCol)
 		}
 
-		// Check if this column belongs to a composite FK
-		if conName, isComposite := compositeCols[c.Name]; isComposite {
-			if edgeIDs, already := compositeEdges[conName]; already {
-				// Subsequent column of the composite FK — attach to all existing edges
-				// (forward and reverse, with correct column orientation)
-				for _, eid := range edgeIDs {
-					edge := s.allEdges[eid]
-					if edge.L.Table == c.Table {
-						// Forward edge: local → foreign
-						edge.ExtraPairs = append(edge.ExtraPairs, ColPair{L: c, R: fc})
-					} else {
-						// Reverse edge: foreign → local
-						edge.ExtraPairs = append(edge.ExtraPairs, ColPair{L: fc, R: c})
-					}
-					s.allEdges[eid] = edge
-				}
-				continue
-			}
-			// First column of the composite FK — fall through to add edge normally,
-			// then record the edge IDs
-		}
-
 		var rt RelType
-
 		switch {
-		case c.FKRecursive: // t.Name == c.FKeyTable:
+		case c.FKRecursive:
 			rt = RelRecursive
-		case compositeCols[c.Name] != "":
-			// A composite foreign key joins on a tuple, so the relation's
-			// cardinality comes from the tuple's uniqueness and not from
-			// one column's. A tuple that is the parent's primary key or
-			// one of its unique keys holds one row, so the child belongs
-			// to one parent.
-			rt = RelOneToMany
-			if cfk, ok := compositeFK[compositeCols[c.Name]]; ok {
-				if tupleIsUnique(ft, cfk.FKeyCols) {
-					rt = RelOneToOne
-				}
-			}
 		case fc.UniqueKey:
 			rt = RelOneToOne
 		default:
 			rt = RelOneToMany
 		}
 
-		edgeIDs, err := s.addToGraph(t, c, ft, fc, rt)
-		if err != nil {
+		if _, err := s.addToGraph(t, c, ft, fc, rt); err != nil {
 			return err
-		}
-
-		// If this was the first column of a composite FK, record every edge ID
-		// that represents the relationship so later columns annotate aliases too.
-		if conName, isComposite := compositeCols[c.Name]; isComposite {
-			compositeEdges[conName] = edgeIDs
 		}
 	}
 	return nil
+}
+
+// addCompositeRels adds one relationship per composite foreign key on t.
+//
+// Every local column is paired with the referenced column of that same
+// key. A column shared by several keys (the tenant id) is paired once
+// per key, each time with that key's own parent table.
+func (s *DBSchema) addCompositeRels(t DBTable) error {
+	uses := compositeColumnUses(s.compositeFKs, t.Schema, t.Name)
+	for _, cfk := range s.compositeFKs {
+		if cfk.Schema != t.Schema || cfk.Table != t.Name || len(cfk.LocalCols) < 2 {
+			continue
+		}
+		if len(cfk.LocalCols) != len(cfk.FKeyCols) {
+			return fmt.Errorf("composite foreign key %s on %s.%s has %d local columns and %d referenced columns",
+				cfk.ConstraintName, cfk.Schema, cfk.Table, len(cfk.LocalCols), len(cfk.FKeyCols))
+		}
+
+		fkeySchema := cfk.FKeySchema
+		if fkeySchema == "" {
+			fkeySchema = t.Schema
+		}
+		v, ok := s.tindex[fkeySchema+":"+cfk.FKeyTable]
+		if !ok {
+			return fmt.Errorf("foreign key table not found: %s.%s", fkeySchema, cfk.FKeyTable)
+		}
+		ft := s.tables[v.nodeID]
+
+		// Prefer a column that belongs only to this key, so the relationship
+		// is named after vendor_id rather than the shared organization_id.
+		// Constraint order, not table column order, keeps the choice stable.
+		primary := 0
+		for i, name := range cfk.LocalCols {
+			if uses[name] < 2 {
+				primary = i
+				break
+			}
+		}
+
+		lc, ok := t.getColumn(cfk.LocalCols[primary])
+		if !ok {
+			return fmt.Errorf("foreign key column not found: %s.%s", t.Name, cfk.LocalCols[primary])
+		}
+		rc, ok := ft.getColumn(cfk.FKeyCols[primary])
+		if !ok {
+			return fmt.Errorf("foreign key column not found: %s.%s", ft.Name, cfk.FKeyCols[primary])
+		}
+		lc = columnForComposite(lc, cfk, cfk.FKeyCols[primary])
+
+		// A composite foreign key joins on a tuple, so the relation's
+		// cardinality comes from the tuple's uniqueness and not from one
+		// column's. A tuple that is the parent's primary key or one of its
+		// unique keys holds one row, so the child belongs to one parent.
+		rt := RelOneToMany
+		switch {
+		case lc.FKRecursive:
+			rt = RelRecursive
+		case tupleIsUnique(ft, cfk.FKeyCols):
+			rt = RelOneToOne
+		}
+
+		edgeIDs, err := s.addToGraph(t, lc, ft, rc, rt)
+		if err != nil {
+			return err
+		}
+		if err := s.attachCompositePairs(t, ft, cfk, primary, edgeIDs); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// attachCompositePairs records every column of the key except the one the
+// edge was created with. Forward edges keep the child column on the left;
+// reverse edges keep the parent column on the left.
+func (s *DBSchema) attachCompositePairs(t, ft DBTable, cfk CompositeFKInfo, primary int, edgeIDs []int32) error {
+	child := s.tindex[t.Schema+":"+t.Name]
+	localPrimary := cfk.LocalCols[primary]
+
+	for i, name := range cfk.LocalCols {
+		if i == primary {
+			continue
+		}
+		lc, ok := t.getColumn(name)
+		if !ok {
+			return fmt.Errorf("foreign key column not found: %s.%s", t.Name, name)
+		}
+		rc, ok := ft.getColumn(cfk.FKeyCols[i])
+		if !ok {
+			return fmt.Errorf("foreign key column not found: %s.%s", ft.Name, cfk.FKeyCols[i])
+		}
+		lc = columnForComposite(lc, cfk, cfk.FKeyCols[i])
+
+		for _, eid := range edgeIDs {
+			edge := s.allEdges[eid]
+			// The forward edge leaves the child table through the primary
+			// local column. Reverse edges leave the parent.
+			if edge.From == child.nodeID && edge.L.Table == t.Name && edge.L.Name == localPrimary {
+				edge.ExtraPairs = append(edge.ExtraPairs, ColPair{L: lc, R: rc})
+			} else {
+				edge.ExtraPairs = append(edge.ExtraPairs, ColPair{L: rc, R: lc})
+			}
+			s.allEdges[eid] = edge
+		}
+	}
+	return nil
+}
+
+// columnForComposite returns a copy of col whose foreign key is this
+// constraint's referenced column. The column row itself remembers only
+// one foreign table when the column is in several keys.
+func columnForComposite(col DBColumn, cfk CompositeFKInfo, foreignCol string) DBColumn {
+	col.FKeyDatabase = ""
+	col.FKeySchema = cfk.FKeySchema
+	col.FKeyTable = cfk.FKeyTable
+	col.FKeyCol = foreignCol
+	col.FKRecursive = cfk.FKeySchema == col.Schema && cfk.FKeyTable == col.Table
+	return col
+}
+
+// columnFKIsComposite reports whether c's stored foreign key is one
+// position of a composite key on t. A column in several keys stores only
+// the last one introspection saw; the others are still composite keys.
+func (s *DBSchema) columnFKIsComposite(t DBTable, c DBColumn) bool {
+	for _, cfk := range s.compositeFKs {
+		if cfk.Schema != t.Schema || cfk.Table != t.Name || len(cfk.LocalCols) < 2 {
+			continue
+		}
+		if cfk.FKeySchema != c.FKeySchema || cfk.FKeyTable != c.FKeyTable {
+			continue
+		}
+		for i, name := range cfk.LocalCols {
+			if name == c.Name && i < len(cfk.FKeyCols) && cfk.FKeyCols[i] == c.FKeyCol {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// compositeColumnUses counts how many composite keys on the table include
+// each local column. A column in two keys is the shared one.
+func compositeColumnUses(fks []CompositeFKInfo, schema, table string) map[string]int {
+	uses := make(map[string]int)
+	for _, cfk := range fks {
+		if cfk.Schema != schema || cfk.Table != table || len(cfk.LocalCols) < 2 {
+			continue
+		}
+		seen := make(map[string]struct{}, len(cfk.LocalCols))
+		for _, col := range cfk.LocalCols {
+			if _, ok := seen[col]; ok {
+				continue
+			}
+			seen[col] = struct{}{}
+			uses[col]++
+		}
+	}
+	return uses
 }
 
 // FindCrossDBPath checks cross-database FK metadata for a relationship between

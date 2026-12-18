@@ -169,6 +169,73 @@ func TestCompositeFK_ThroughColumn_EmitsFullJoinCondition(t *testing.T) {
 	t.Logf("emitted SQL (composite-FK join verified):\n%s", sql)
 }
 
+// TestSharedCompositeFK_NestedSelectionUsesOwnTable is the query from a
+// schema where organization_id belongs to two composite foreign keys.
+//
+// The vendors subquery must compare repro_vendors.organization_id. Using
+// repro_destinations.organization_id there fails at execution with
+// "missing FROM-clause entry for table repro_destinations".
+func TestSharedCompositeFK_NestedSelectionUsesOwnTable(t *testing.T) {
+	schema, err := sdata.NewDBSchema(sdata.GetTestSharedCompositeFKDBInfo(), nil)
+	if err != nil {
+		t.Fatalf("schema: %v", err)
+	}
+	qc, err := graphql.NewCompiler(schema, graphql.Config{DBSchema: schema.DBSchema()})
+	if err != nil {
+		t.Fatalf("qcode compiler: %v", err)
+	}
+	pc := sqlgen.NewCompiler(sqlgen.Config{})
+
+	gql := `query {
+		repro_orders(limit: 1) {
+			id
+			repro_vendors { id }
+			repro_destinations { id }
+		}
+	}`
+	qcRes, err := qc.Compile([]byte(gql), nil, "")
+	if err != nil {
+		t.Fatalf("qcode compile: %v", err)
+	}
+	_, sqlBytes, err := pc.CompileEx(qcRes)
+	if err != nil {
+		t.Fatalf("sqlgen compile: %v", err)
+	}
+	sql := string(sqlBytes)
+
+	vendors := subqueryFrom(t, sql, "repro_vendors")
+	if !strings.Contains(vendors, `"repro_vendors"."organization_id"`) {
+		t.Errorf("vendors join does not compare repro_vendors.organization_id:\n%s", vendors)
+	}
+	if strings.Contains(vendors, "repro_destinations") {
+		t.Errorf("vendors join names repro_destinations:\n%s", vendors)
+	}
+
+	destinations := subqueryFrom(t, sql, "repro_destinations")
+	if !strings.Contains(destinations, `"repro_destinations"."organization_id"`) {
+		t.Errorf("destinations join does not compare repro_destinations.organization_id:\n%s", destinations)
+	}
+	if strings.Contains(destinations, "repro_vendors") {
+		t.Errorf("destinations join names repro_vendors:\n%s", destinations)
+	}
+}
+
+// subqueryFrom returns the SQL from the first FROM of table through the
+// character before the next FROM. That is the nested selection's join.
+func subqueryFrom(t *testing.T, sql, table string) string {
+	t.Helper()
+	marker := `FROM "public"."` + table + `"`
+	start := strings.Index(sql, marker)
+	if start < 0 {
+		t.Fatalf("emitted SQL has no %s:\n%s", marker, sql)
+	}
+	rest := sql[start+len(marker):]
+	if next := strings.Index(rest, "FROM "); next >= 0 {
+		rest = rest[:next]
+	}
+	return marker + rest
+}
+
 // TestQuoteEscapingInMutationValues proves user-controlled strings with
 // single quotes reach SQL as doubled quotes, never raw — the statement
 // must stay valid and injection-safe.

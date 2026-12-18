@@ -303,3 +303,64 @@ func GetTestCompositeFKDBInfo() *DBInfo {
 func GetTestCompositeFKSchema() (*DBSchema, error) {
 	return NewDBSchema(GetTestCompositeFKDBInfo(), nil)
 }
+
+// GetTestSharedCompositeFKDBInfo returns orders with two composite foreign
+// keys that share organization_id. The column row for organization_id
+// remembers only the destinations key, which is what introspection keeps
+// when a column is in more than one foreign key.
+//
+// Neither parent column is unique on its own. The tuple (id, organization_id)
+// is a unique key, so the child belongs to one parent.
+func GetTestSharedCompositeFKDBInfo() *DBInfo {
+	columns := [][]DBColumn{
+		{
+			{Schema: "public", Table: "repro_vendors", Name: "id", Type: "uuid", NotNull: true},
+			{Schema: "public", Table: "repro_vendors", Name: "organization_id", Type: "uuid", NotNull: true},
+		},
+		{
+			{Schema: "public", Table: "repro_destinations", Name: "id", Type: "uuid", NotNull: true},
+			{Schema: "public", Table: "repro_destinations", Name: "organization_id", Type: "uuid", NotNull: true},
+		},
+		{
+			// vendor_id before organization_id, and the shared column's
+			// stored foreign key points at destinations. Both used to
+			// attach the destinations column to the vendors relationship.
+			{Schema: "public", Table: "repro_orders", Name: "id", Type: "uuid", NotNull: true, PrimaryKey: true, UniqueKey: true},
+			{Schema: "public", Table: "repro_orders", Name: "vendor_id", Type: "uuid", NotNull: true, FKeySchema: "public", FKeyTable: "repro_vendors", FKeyCol: "id"},
+			{Schema: "public", Table: "repro_orders", Name: "destination_id", Type: "uuid", NotNull: true, FKeySchema: "public", FKeyTable: "repro_destinations", FKeyCol: "id"},
+			{Schema: "public", Table: "repro_orders", Name: "organization_id", Type: "uuid", NotNull: true, FKeySchema: "public", FKeyTable: "repro_destinations", FKeyCol: "organization_id"},
+		},
+	}
+
+	var cols []DBColumn
+	for _, colset := range columns {
+		cols = append(cols, colset...)
+	}
+
+	di := NewDBInfo("postgres", 170000, "public", "db", cols, nil, nil)
+	di.UniqueKeys = []UniqueKeyInfo{
+		{Schema: "public", Table: "repro_vendors", Columns: []string{"id", "organization_id"}},
+		{Schema: "public", Table: "repro_destinations", Columns: []string{"id", "organization_id"}},
+	}
+	di.CompositeFKs = []CompositeFKInfo{
+		{
+			Schema:         "public",
+			Table:          "repro_orders",
+			ConstraintName: "repro_orders_destination_fkey",
+			LocalCols:      []string{"destination_id", "organization_id"},
+			FKeySchema:     "public",
+			FKeyTable:      "repro_destinations",
+			FKeyCols:       []string{"id", "organization_id"},
+		},
+		{
+			Schema:         "public",
+			Table:          "repro_orders",
+			ConstraintName: "repro_orders_vendor_fkey",
+			LocalCols:      []string{"vendor_id", "organization_id"},
+			FKeySchema:     "public",
+			FKeyTable:      "repro_vendors",
+			FKeyCols:       []string{"id", "organization_id"},
+		},
+	}
+	return di
+}

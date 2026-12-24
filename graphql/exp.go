@@ -18,7 +18,6 @@ type aexpst struct {
 	co       *Compiler
 	st       *util.StackInf
 	ti       sdata.DBTable
-	edge     string
 	savePath bool
 }
 
@@ -29,17 +28,16 @@ type aexp struct {
 	path []string
 }
 
-func (co *Compiler) compileBaseExpNode(edge string,
+func (co *Compiler) compileBaseExpNode(
 	ti sdata.DBTable,
 	st *util.StackInf,
 	node *graph.Node,
 	savePath bool,
 ) (*qcode.Exp, bool, error) {
-	return co.compileExpNode(edge, ti, st, node, savePath, -1)
+	return co.compileExpNode(ti, st, node, savePath, -1)
 }
 
 func (co *Compiler) compileExpNode(
-	edge string,
 	ti sdata.DBTable,
 	st *util.StackInf,
 	node *graph.Node,
@@ -56,7 +54,6 @@ func (co *Compiler) compileExpNode(
 		co:       co,
 		st:       st,
 		ti:       ti,
-		edge:     edge,
 		savePath: savePath,
 	}
 
@@ -1001,15 +998,11 @@ func (ast *aexpst) processNestedTable(av aexp, ex *qcode.Exp, node *graph.Node) 
 		}
 	}
 
-	// The walk starts from the table this filter sits on. The edge name only
-	// stands for the root table: a relation nested under another relation
-	// (inside and/or, or beside other conditions) joins from that relation.
-	var prev, curr string
-	if ast.edge == "" || ti.Name != ast.ti.Name {
-		prev = ti.Name
-	} else {
-		prev = ast.edge
-	}
+	// The walk starts from the table this filter sits on, and each step
+	// continues from the table the last one resolved to. The name a relation
+	// was reached by can stand for several tables, so it is not used.
+	prev := ti.Name
+	var curr string
 
 	var n, ln *graph.Node
 	for n = node; ; {
@@ -1053,7 +1046,7 @@ func (ast *aexpst) processNestedTable(av aexp, ex *qcode.Exp, node *graph.Node) 
 			})
 		}
 
-		prev = curr
+		prev = path[0].LT.Name
 		ln = n
 		// One child continues the chain to the next relation. Several
 		// children are several conditions on this relation, and each is

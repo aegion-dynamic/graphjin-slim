@@ -415,12 +415,18 @@ func (co *Compiler) addRelInfo(
 
 		childF = parentF
 		parentF = op.Fields[int(parentF.ParentID)]
+		psel = &qc.Selects[psel.ParentID]
 	}
 
 	if sel.Rel.Type == sdata.RelSkip {
 		sel.Rel.Type = sdata.RelNone
 	} else if sel.ParentID != -1 {
+		// A relation name can stand for several tables. The parent is already
+		// resolved, so join from its table.
 		parentName := co.ParseName(parentF.Name)
+		if psel.Ti.Name != "" {
+			parentName = psel.Ti.Name
+		}
 		childName := co.ParseName(childF.Name)
 
 		var path []sdata.TPath
@@ -1083,7 +1089,7 @@ func (co *Compiler) compileArgFilter(qc *qcode.QCode, sel *qcode.Select,
 		return
 	}
 
-	ex, _, err = co.compileExpNode(sel.Table,
+	ex, _, err = co.compileExpNode(
 		sel.Ti, st, arg.Val, false, selID)
 	if err != nil {
 		return

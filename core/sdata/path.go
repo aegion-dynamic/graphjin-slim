@@ -34,16 +34,53 @@ func (s *DBSchema) resolvePath(from, to []edgeInfo, opts pathOptions) (res graph
 		opts.kind = pathThroughNone
 	}
 
-	for _, f := range from {
-		for _, t := range to {
-			res, err = s.resolvePathPair(f, t, opts)
-			if err == ErrPathNotFound {
-				continue
+	// A relation name made from a foreign key column (application_id becomes
+	// application) stands for every table such a column points at. The one the
+	// caller means is a single hop away, so those pairs are tried first and
+	// longer paths only when there is none.
+	first := pathDirectNamed
+	if opts.kind == pathThroughTable {
+		first = pathAny
+	}
+	for want := first; want <= pathAny; want++ {
+		for _, f := range from {
+			for _, t := range to {
+				if want != pathAny && s.pairDirectness(f, t) != want {
+					continue
+				}
+				res, err = s.resolvePathPair(f, t, opts)
+				if err == ErrPathNotFound {
+					continue
+				}
+				return
 			}
-			return
 		}
 	}
 	return res, ErrPathNotFound
+}
+
+type pathDirectness uint8
+
+const (
+	pathDirectNamed pathDirectness = iota // one hop, over an edge both names stand for
+	pathDirect                            // one hop
+	pathAny
+)
+
+// pairDirectness says how closely two candidates are joined. from.edgeIDs and
+// to.edgeIDs hold the edges leaving each side that carry the requested name.
+func (s *DBSchema) pairDirectness(from, to edgeInfo) pathDirectness {
+	best := pathAny
+	for _, line := range s.relationshipGraph.GetEdges(from.nodeID, to.nodeID) {
+		if !edgeIDIn(from.edgeIDs, line.ID) {
+			continue
+		}
+		if edgeIDIn(to.edgeIDs, line.OppID) {
+			return pathDirectNamed
+		}
+		best = pathDirect
+	}
+	return best
 }
 
 func (s *DBSchema) resolvePathPair(from, to edgeInfo, opts pathOptions) (res graphResult, err error) {

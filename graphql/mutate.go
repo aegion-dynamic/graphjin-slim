@@ -618,7 +618,7 @@ func (co *Compiler) newConnectMutate(ms *mState, m *mutItem, key string,
 		Children: filter.Children,
 		CMap:     filter.CMap,
 	}
-	exp, _, err := co.compileBaseExpNode("", parent, st, node, false)
+	exp, _, err := co.compileBaseExpNode(parent, st, node, false)
 	if err != nil {
 		return mi, err
 	}
@@ -767,7 +767,7 @@ func (co *Compiler) processNestedMutations(ms *mState, m *mutItem, data *graph.N
 		k := co.ParseName(v.Name)
 
 		// Get child-to-parent relationship
-		paths, err := co.FindPath(k, m.Key, "")
+		paths, err := co.FindPath(k, m.Ti.Name, "")
 		// no relationship found must be a keyword
 		if err != nil {
 			// An object- or array-valued key can still be a plain column:
@@ -903,7 +903,6 @@ func (co *Compiler) processNestedMutations(ms *mState, m *mutItem, data *graph.N
 		}
 
 		if m.Where.Exp, _, err = co.compileBaseExpNode(
-			"",
 			m.Ti,
 			st,
 			node,

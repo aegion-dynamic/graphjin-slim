@@ -385,7 +385,7 @@ func (co *Compiler) compileExprCase(sel *qcode.Select, node *graph.Node, depth i
 			Children: whenNode.Children,
 		}
 		stack := util.NewStackInf()
-		whenExp, _, err := co.compileBaseExpNode("", sel.Ti, stack, wrapper, false)
+		whenExp, _, err := co.compileBaseExpNode(sel.Ti, stack, wrapper, false)
 		if err != nil {
 			return nil, fmt.Errorf("expr.case.arms[%d].when: %w", i, err)
 		}

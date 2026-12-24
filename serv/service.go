@@ -1208,7 +1208,8 @@ func printDevModeInfo(s *graphjinService) {
 }
 
 const (
-	maxReadBytes = 100000 // 100Kb
+	// maxReadBytes caps a request body. A larger one is refused with 413, never truncated.
+	maxReadBytes = 1 << 20 // 1 MiB
 )
 
 var errUnauthorized = errors.New("not authorized")
@@ -1292,9 +1293,8 @@ func (s1 *HttpService) apiV1GraphQL(ns *string, ah HandlerFunc) http.Handler {
 		switch r.Method {
 		case "POST":
 			var b []byte
-			b, err = io.ReadAll(io.LimitReader(r.Body, maxReadBytes))
+			b, err = parseBody(w, r)
 			if err == nil {
-				defer r.Body.Close() //nolint:errcheck
 				err = json.Unmarshal(b, &req)
 			}
 
@@ -1396,7 +1396,7 @@ func (s1 *HttpService) apiV1Rest(ns *string, ah HandlerFunc) http.Handler {
 
 		switch r.Method {
 		case "POST":
-			vars, err = parseBody(r)
+			vars, err = parseBody(w, r)
 
 		case "GET":
 			// Variables arrive as individual parameters matching the
@@ -1659,7 +1659,10 @@ func (r gqlReq) apqEnabled() bool {
 // renderErr renders the error response
 func renderErr(w http.ResponseWriter, err error) {
 	status := http.StatusBadRequest
+	var tooLarge *http.MaxBytesError
 	switch {
+	case errors.As(err, &tooLarge):
+		status = http.StatusRequestEntityTooLarge
 	case errors.Is(err, errUnauthorized):
 		status = http.StatusUnauthorized
 	case errors.Is(err, ErrGraphJinNotInitialized):
@@ -1675,13 +1678,9 @@ func renderErr(w http.ResponseWriter, err error) {
 }
 
 // parseBody parses the request body
-func parseBody(r *http.Request) ([]byte, error) {
-	b, err := io.ReadAll(io.LimitReader(r.Body, maxReadBytes))
-	if err != nil {
-		return nil, err
-	}
+func parseBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
 	defer r.Body.Close() //nolint:errcheck
-	return b, nil
+	return io.ReadAll(http.MaxBytesReader(w, r.Body, maxReadBytes))
 }
 
 // newDTrace creates a new DTrace
